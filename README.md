@@ -87,6 +87,22 @@ python3 yb.py --url "https://youtu.be/xxxx" --no-upload   # download test only
 
 ---
 
+## 📲 YB-Sync App (optional, recommended)
+
+Without the app, sharing to **Termux** opens the Termux screen. With the app, you share to **YB-Sync Upload**: a Toast appears, you stay in YouTube, and the job runs in Termux in the background.
+
+1. Download the APK on the phone: **https://github.com/vipinsinghbagri/ytb-atmn/releases/latest/download/yb-sync.apk** (or the `yb-share-apk` artifact from the latest *Build APK* run in the Actions tab).
+2. Install it (allow "install unknown apps" for your browser if asked).
+3. Open **YB-Sync** and follow the 3 steps on screen:
+   1. **Grant permission** → allow *Run commands in Termux environment*.
+   2. **Copy command** → open Termux → paste → Enter (lets the app talk to Termux; `setup.sh` already does this on new setups).
+   3. **Test connection** → you should see "YB-Sync connected to Termux".
+4. Use it: YouTube → **Share → YB-Sync Upload**. You can also paste a link in the app and tap **Upload**.
+
+The APK is built by `.github/workflows/build-apk.yml` on every change under `android/`. With the signing secrets set (`YB_KEYSTORE_BASE64`, `YB_KEYSTORE_PASSWORD`, `YB_KEY_ALIAS`, `YB_KEY_PASSWORD`), each build is signed with the same key, so updates install over the old app, and merges to `main` publish a GitHub Release.
+
+---
+
 ## 🚀 How It Behaves
 
 - Termux opens for a moment and shows the progress. Press **Back/Home** to return to YouTube; the job keeps running.
