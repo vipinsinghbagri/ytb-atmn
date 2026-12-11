@@ -8,3 +8,7 @@ client_secret.json
 token.json
 .tmp_store/
 .venv/
+*.pickle
+logs/
+.queue.lock
+token.json.tmp
