@@ -22,7 +22,8 @@ if [ -z "$URL" ]; then
   exit 1
 fi
 
-have termux-toast && termux-toast "Queued for YouTube upload"
+# The APK shows its own Toast (it passes "from-app" as the 2nd argument).
+[ "${2:-}" = "from-app" ] || { have termux-toast && termux-toast "Queued for YouTube upload"; }
 notify "YB-Sync: queued" "$URL"
 
 # One job at a time (old phone, one network). Others wait here.

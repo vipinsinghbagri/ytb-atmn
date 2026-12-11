@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Share any video → YB-Sync Upload. It uploads in the background through Termux."
+            android:textColor="@color/muted"
+            android:textSize="14sp" />
+
+        <!-- Step 1 + 2 -->
+        <TextView style="@style/Heading" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="1. Setup checks" />
+        <TextView android:id="@+id/termux_status" style="@style/Status"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+        <TextView android:id="@+id/permission_status" style="@style/Status"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+        <Button android:id="@+id/btn_grant"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="Grant permission" />
+
+        <!-- Step 3 -->
+        <TextView style="@style/Heading" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="2. Allow YB-Sync in Termux (once)" />
+        <TextView
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="Copy this, open Termux, long-press → Paste, press Enter:"
+            android:textColor="@color/muted" />
+        <TextView android:id="@+id/setup_command"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@color/code_bg"
+            android:fontFamily="monospace"
+            android:padding="10dp"
+            android:textIsSelectable="true"
+            android:textSize="12sp" />
+        <LinearLayout
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <Button android:id="@+id/btn_copy"
+                android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                android:text="Copy command" />
+            <Button android:id="@+id/btn_open_termux"
+                android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                android:text="Open Termux" />
+        </LinearLayout>
+
+        <!-- Step 4 -->
+        <TextView style="@style/Heading" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="3. Test" />
+        <Button android:id="@+id/btn_test"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="Test connection" />
+        <TextView
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="If Termux shows an error instead of &quot;YB-Sync connected&quot;, repeat step 2."
+            android:textColor="@color/muted"
+            android:textSize="12sp" />
+
+        <!-- Manual upload -->
+        <TextView style="@style/Heading" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="Upload a link" />
+        <EditText android:id="@+id/link_input"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:hint="Paste video link"
+            android:inputType="textUri" />
+        <Button android:id="@+id/btn_upload"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="Upload" />
+
+        <TextView android:id="@+id/version"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:textColor="@color/muted"
+            android:textSize="12sp" />
+    </LinearLayout>
+</ScrollView>
