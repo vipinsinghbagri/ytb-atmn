@@ -23,6 +23,12 @@ mkdir -p "$HOME/bin"
 cp termux/termux-url-opener "$HOME/bin/termux-url-opener"
 chmod +x "$HOME/bin/termux-url-opener" termux/*.sh
 
+echo "[*] Allowing the YB-Sync app to run commands in Termux..."
+mkdir -p "$HOME/.termux"
+grep -qs '^allow-external-apps *= *true' "$HOME/.termux/termux.properties" \
+  || echo 'allow-external-apps = true' >> "$HOME/.termux/termux.properties"
+termux-reload-settings || true
+
 for f in client_secret.json token.json; do
   [ -f "$f" ] || echo "[!] $f is missing in $YB_DIR - copy it from your laptop."
 done
