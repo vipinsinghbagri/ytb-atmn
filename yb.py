@@ -11,10 +11,13 @@ Optional environment variables:
     YB_CATEGORY_ID  YouTube category id (default 24 = Entertainment)
 """
 import argparse
+import configparser
+import csv
 import os
 import shutil
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 
 import yt_dlp
 from google.auth.exceptions import RefreshError
@@ -36,7 +39,64 @@ MAX_HEIGHT = int(os.environ.get("YB_MAX_HEIGHT", "1080"))
 PRIVACY = os.environ.get("YB_PRIVACY", "public")
 CATEGORY_ID = os.environ.get("YB_CATEGORY_ID", "24")
 
+HISTORY_FILE = os.path.join(BASE_DIR, "history.csv")
+CONFIG_FILE = os.path.join(BASE_DIR, "autopilot", "config.ini")
+
 VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov")
+
+EXIT_LIMIT = 3  # daily upload limit reached
+
+
+class AlreadyUploaded(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- config + history
+
+def load_config():
+    """Optional settings from autopilot/config.ini (hashtags, per_day, ...)."""
+    cfg = configparser.ConfigParser(inline_comment_prefixes=(";",), interpolation=None)
+    cfg.read(CONFIG_FILE, encoding="utf-8")
+    return cfg["autopilot"] if cfg.has_section("autopilot") else {}
+
+
+CFG = load_config()
+PER_DAY = int(CFG.get("per_day", "6") or 6)
+
+
+def _pacific_today():
+    # The YouTube API quota day resets at midnight Pacific Time.
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/Los_Angeles")).date()
+    except Exception:
+        return (datetime.now(timezone.utc) - timedelta(hours=8)).date()
+
+
+def read_history():
+    if not os.path.exists(HISTORY_FILE):
+        return []
+    with open(HISTORY_FILE, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def uploaded_ids():
+    return {row["source_id"] for row in read_history()}
+
+
+def uploads_today():
+    today = _pacific_today().isoformat()
+    return sum(1 for row in read_history() if row.get("quota_day") == today)
+
+
+def add_history(source_id, source_url, yt_id, title):
+    new = not os.path.exists(HISTORY_FILE)
+    with open(HISTORY_FILE, "a", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["date_utc", "quota_day", "source_id", "source_url", "yt_id", "title"])
+        w.writerow([datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    _pacific_today().isoformat(), source_id, source_url, yt_id, title])
 THUMB_EXTS = (".jpg", ".jpeg", ".png")
 
 
@@ -93,8 +153,31 @@ def _limit_tags(tags, max_total=450):
     return out
 
 
-def download_video(url, job_dir):
-    """Download video + thumbnail into job_dir. Returns (video_path, metadata)."""
+def _apply_template(info):
+    """Title/description/tags from the source, plus the owner's hashtags and footer."""
+    title = _clean_text(info.get("title")) or "Untitled"
+    desc = _clean_text(info.get("description"))
+    tags = list(info.get("tags") or [])
+    hashtags = [h.strip() for h in str(CFG.get("hashtags", "")).split() if h.strip().startswith("#")]
+
+    w, h, dur = info.get("width") or 0, info.get("height") or 0, info.get("duration") or 0
+    if h > w and 0 < dur <= 180 and "#shorts" not in title.lower() and "#shorts" not in [x.lower() for x in hashtags]:
+        hashtags.insert(0, "#Shorts")
+
+    suffix = _clean_text(CFG.get("title_suffix", ""))
+    if suffix:
+        title = title[: 100 - len(suffix) - 1].rstrip() + " " + suffix
+    footer = _clean_text(CFG.get("description_footer", "").replace("\\n", "\n"))
+    extra = "\n\n".join(x for x in (footer, " ".join(hashtags)) if x)
+    if extra:
+        desc = (desc[: 5000 - len(extra) - 2] + "\n\n" + extra).strip()
+    tags = [x.lstrip("#") for x in hashtags] + tags
+    return title[:100], desc[:5000], _limit_tags(tags)
+
+
+def download_video(url, job_dir, skip_ids=None):
+    """Download video + thumbnail into job_dir. Returns (video_path, metadata).
+    Raises AlreadyUploaded (before downloading) if the source id is in skip_ids."""
     h = MAX_HEIGHT
     ydl_opts = {
         "format": f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best",
@@ -113,7 +196,10 @@ def download_video(url, job_dir):
 
     print(f"[*] Downloading (max {h}p): {url}")
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+        info = ydl.extract_info(url, download=False)
+        if skip_ids and info.get("id") in skip_ids:
+            raise AlreadyUploaded(info.get("title") or info.get("id"))
+        info = ydl.process_ie_result(info, download=True)
 
     files = [os.path.join(job_dir, f) for f in os.listdir(job_dir)]
     videos = [f for f in files if f.lower().endswith(VIDEO_EXTS)]
@@ -122,10 +208,13 @@ def download_video(url, job_dir):
         raise RuntimeError("Download finished but no video file was found")
     video_path = max(videos, key=os.path.getsize)
 
+    title, description, tags = _apply_template(info)
     metadata = {
-        "title": _clean_text(info.get("title"))[:100] or "Untitled",
-        "description": _clean_text(info.get("description"))[:5000],
-        "tags": _limit_tags(info.get("tags")),
+        "source_id": info.get("id"),
+        "source_url": info.get("webpage_url") or url,
+        "title": title,
+        "description": description,
+        "tags": tags,
         "thumbnail_path": thumbs[0] if thumbs else None,
     }
     size_mb = os.path.getsize(video_path) / (1024 * 1024)
@@ -135,9 +224,15 @@ def download_video(url, job_dir):
 
 # ---------------------------------------------------------------- upload
 
-def upload_to_youtube(youtube, file_path, metadata):
-    """Upload the video. Returns the new video id."""
-    print(f"[*] Uploading to YouTube as {PRIVACY}...")
+def upload_to_youtube(youtube, file_path, metadata, publish_at=None):
+    """Upload the video. Returns the new video id.
+    publish_at (RFC3339) -> uploaded private and published automatically at that time."""
+    status = {"privacyStatus": PRIVACY}
+    if publish_at:
+        status = {"privacyStatus": "private", "publishAt": publish_at}
+        print(f"[*] Uploading to YouTube, scheduled for {publish_at}...")
+    else:
+        print(f"[*] Uploading to YouTube as {PRIVACY}...")
     body = {
         "snippet": {
             "title": metadata["title"],
@@ -145,7 +240,7 @@ def upload_to_youtube(youtube, file_path, metadata):
             "tags": metadata["tags"],
             "categoryId": CATEGORY_ID,
         },
-        "status": {"privacyStatus": PRIVACY},
+        "status": status,
     }
     media = MediaFileUpload(file_path, chunksize=-1, resumable=True)
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
@@ -171,19 +266,32 @@ def upload_to_youtube(youtube, file_path, metadata):
 
 # ---------------------------------------------------------------- job
 
-def run_job(url, upload=True):
+def run_job(url, upload=True, publish_at=None):
     """Full pipeline for one link. Each job gets its own temp folder."""
     os.makedirs(TEMP_DIR, exist_ok=True)
     job_dir = tempfile.mkdtemp(prefix="job_", dir=TEMP_DIR)
     keep = not upload
     try:
         # Log in first so a bad login fails fast, before spending data on the download.
+        if upload:
+            done = uploads_today()
+            if done >= PER_DAY:
+                print(f"[!] Daily limit reached ({done}/{PER_DAY} today) - try again after the quota reset")
+                raise SystemExit(EXIT_LIMIT)
         youtube = get_authenticated_service() if upload else None
-        video_path, metadata = download_video(url, job_dir)
+        try:
+            video_path, metadata = download_video(url, job_dir, skip_ids=uploaded_ids() if upload else None)
+        except AlreadyUploaded as e:
+            print(f"[=] Already uploaded: {e}")
+            return None
         if not upload:
             print(f"[*] --no-upload: files kept in {job_dir}")
+            print(f"[*] Title: {metadata['title']}\n[*] Tags: {metadata['tags']}")
             return None
-        return upload_to_youtube(youtube, video_path, metadata)
+        video_id = upload_to_youtube(youtube, video_path, metadata, publish_at)
+        add_history(metadata["source_id"], metadata["source_url"], video_id, metadata["title"])
+        print(f"[+] Today: {uploads_today()}/{PER_DAY}")
+        return video_id
     except BaseException:
         keep = False
         raise
@@ -197,10 +305,11 @@ def main():
     parser = argparse.ArgumentParser(description="YB-Sync CLI Automator")
     parser.add_argument("--url", required=True, help="Video URL to download and upload")
     parser.add_argument("--no-upload", action="store_true", help="Only download, keep the files")
+    parser.add_argument("--publish-at", help="Schedule publishing, RFC3339 e.g. 2026-12-13T09:00:00+05:30")
     args = parser.parse_args()
 
     try:
-        run_job(args.url, upload=not args.no_upload)
+        run_job(args.url, upload=not args.no_upload, publish_at=args.publish_at)
     except Exception as e:
         print(f"[-] Error: {e}")
         sys.exit(1)

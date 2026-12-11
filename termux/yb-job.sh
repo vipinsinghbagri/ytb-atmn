@@ -32,9 +32,15 @@ flock 9
 
 termux-wake-lock
 notify "YB-Sync: working" "$URL"
-if "$PY" -u "$YB_DIR/yb.py" --url "$URL" 2>&1 | tee "$LOG"; then
+"$PY" -u "$YB_DIR/yb.py" --url "$URL" 2>&1 | tee "$LOG"; RC=${PIPESTATUS[0]}
+if [ "$RC" -eq 3 ]; then
+  notify "YB-Sync: daily limit reached" "$(grep -E '^\[!\]' "$LOG" | tail -n1)"
+elif [ "$RC" -eq 0 ] && grep -q '^\[=\] Already uploaded' "$LOG"; then
+  notify "YB-Sync: already uploaded" "$URL"
+elif [ "$RC" -eq 0 ]; then
   VID="$(grep -oE 'https://youtu\.be/[A-Za-z0-9_-]+' "$LOG" | tail -n1)"
-  notify "YB-Sync: uploaded" "${VID:-$URL}"
+  TODAY="$(grep -oE 'Today: [0-9]+/[0-9]+' "$LOG" | tail -n1)"
+  notify "YB-Sync: uploaded ${TODAY:+($TODAY)}" "${VID:-$URL}"
 else
   notify "YB-Sync: failed" "$(grep -E '^\[-\]' "$LOG" | tail -n1) (log: logs/$JOB_ID.log)"
 fi

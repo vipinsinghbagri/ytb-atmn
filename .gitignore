@@ -19,3 +19,6 @@ android/local.properties
 *.jks
 *.keystore
 android/yb-sync.apk
+history.csv
+autopilot/config.ini
+autopilot/.last_run
