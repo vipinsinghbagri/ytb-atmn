@@ -1,92 +1,154 @@
-import os
-import sys
+#!/usr/bin/env python3
+"""YB-Sync: download a video with yt-dlp and upload it to YouTube.
+
+Usage:
+    python3 yb.py --url "<video link>"
+    python3 yb.py --url "<video link>" --no-upload   # download only (for testing)
+
+Optional environment variables:
+    YB_MAX_HEIGHT   max video height to download (default 1080)
+    YB_PRIVACY      public | unlisted | private (default public)
+    YB_CATEGORY_ID  YouTube category id (default 24 = Entertainment)
+"""
 import argparse
-import json
+import os
+import shutil
+import sys
+import tempfile
+
+import yt_dlp
+from google.auth.exceptions import RefreshError
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
-import yt_dlp
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
 
-# YouTube Data API v3 scope (Video upload ke liye)
+# All paths are relative to this file, so it works no matter where it is run from
+# (needed for the Termux share hook).
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
-TEMP_DIR = ".tmp_store"
+CLIENT_SECRET_FILE = os.path.join(BASE_DIR, "client_secret.json")
+TOKEN_FILE = os.path.join(BASE_DIR, "token.json")
+TEMP_DIR = os.path.join(BASE_DIR, ".tmp_store")
+
+MAX_HEIGHT = int(os.environ.get("YB_MAX_HEIGHT", "1080"))
+PRIVACY = os.environ.get("YB_PRIVACY", "public")
+CATEGORY_ID = os.environ.get("YB_CATEGORY_ID", "24")
+
+VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov")
+THUMB_EXTS = (".jpg", ".jpeg", ".png")
+
+
+# ---------------------------------------------------------------- auth
+
+def _save_token(creds):
+    tmp = TOKEN_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(creds.to_json())
+    os.replace(tmp, TOKEN_FILE)
+
 
 def get_authenticated_service():
-    """Google OAuth 2.0 ke through YouTube API client authenticate karega aur token save/reuse karega"""
     creds = None
-    
-    # Agar pehle se token save hai toh use load kar lo
-    if os.path.exists("token.json"):
-        creds = Credentials.from_authorized_user_file("token.json", SCOPES)
-        
-    # Agar credentials valid nahi hain, toh naya flow chalao
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
+    if os.path.exists(TOKEN_FILE):
+        creds = Credentials.from_authorized_user_file(TOKEN_FILE, SCOPES)
+
+    if creds and not creds.valid and creds.expired and creds.refresh_token:
+        try:
             creds.refresh(Request())
-        else:
-            flow = InstalledAppFlow.from_client_secrets_file("client_secret.json", SCOPES)
-            creds = flow.run_local_server(port=0)
-            
-        # Naye tokens ko 'token.json' mein save kar do taaki agli baar popup na aaye
-        with open("token.json", "w") as token:
-            token.write(creds.to_json())
-            
+            _save_token(creds)
+        except RefreshError as e:
+            print(f"[-] Saved login was rejected by Google: {e}")
+            creds = None
+
+    if not creds or not creds.valid:
+        if not os.path.exists(CLIENT_SECRET_FILE):
+            raise FileNotFoundError(f"'client_secret.json' missing in {BASE_DIR}")
+        print("[*] Opening browser for Google login...")
+        flow = InstalledAppFlow.from_client_secrets_file(CLIENT_SECRET_FILE, SCOPES)
+        creds = flow.run_local_server(port=0)
+        _save_token(creds)
+
     return build("youtube", "v3", credentials=creds)
 
-def download_video(url):
-    """yt-dlp use karke highest available quality video aur metadata download karega"""
-    if not os.path.exists(TEMP_DIR):
-        os.makedirs(TEMP_DIR)
 
+# ---------------------------------------------------------------- download
+
+def _clean_text(text):
+    # YouTube rejects titles/descriptions containing '<' or '>'.
+    return (text or "").replace("<", "").replace(">", "").strip()
+
+
+def _limit_tags(tags, max_total=450):
+    out, total = [], 0
+    for tag in tags or []:
+        tag = _clean_text(tag)
+        if not tag:
+            continue
+        total += len(tag) + 1
+        if total > max_total:
+            break
+        out.append(tag)
+    return out
+
+
+def download_video(url, job_dir):
+    """Download video + thumbnail into job_dir. Returns (video_path, metadata)."""
+    h = MAX_HEIGHT
     ydl_opts = {
-        "format": "bestvideo+bestaudio/best",
-        "outtmpl": os.path.join(TEMP_DIR, "payload_media.%(ext)s"),
+        "format": f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best",
+        "outtmpl": os.path.join(job_dir, "media.%(ext)s"),
         "merge_output_format": "mp4",
+        "writethumbnail": True,
+        # YouTube thumbnails come as .webp, which the upload API rejects -> convert to jpg.
+        "postprocessors": [
+            {"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"}
+        ],
+        "noplaylist": True,
+        # YouTube needs a JS runtime; use whichever is installed (node on Termux/laptop).
+        "js_runtimes": {"deno": {}, "node": {}},
         "quiet": False,
     }
 
-    print("[*] Fetching highest quality video and metadata...")
+    print(f"[*] Downloading (max {h}p): {url}")
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info_dict = ydl.extract_info(url, download=True)
-        filename = ydl.prepare_filename(info_dict)
-        base, _ = os.path.splitext(filename)
-        final_filename = base + ".mp4" if os.path.exists(base + ".mp4") else filename
-        
-        metadata = {
-            "title": info_dict.get("title", "Untitled Short"),
-            "description": info_dict.get("description", "")[:5000],
-            "tags": info_dict.get("tags", [])[:15]
-        }
-        
-    print(f"[+] High-quality download complete: {final_filename}")
-    return final_filename, metadata
+        info = ydl.extract_info(url, download=True)
+
+    files = [os.path.join(job_dir, f) for f in os.listdir(job_dir)]
+    videos = [f for f in files if f.lower().endswith(VIDEO_EXTS)]
+    thumbs = [f for f in files if f.lower().endswith(THUMB_EXTS)]
+    if not videos:
+        raise RuntimeError("Download finished but no video file was found")
+    video_path = max(videos, key=os.path.getsize)
+
+    metadata = {
+        "title": _clean_text(info.get("title"))[:100] or "Untitled",
+        "description": _clean_text(info.get("description"))[:5000],
+        "tags": _limit_tags(info.get("tags")),
+        "thumbnail_path": thumbs[0] if thumbs else None,
+    }
+    size_mb = os.path.getsize(video_path) / (1024 * 1024)
+    print(f"[+] Download complete: {os.path.basename(video_path)} ({size_mb:.1f} MB)")
+    return video_path, metadata
+
+
+# ---------------------------------------------------------------- upload
 
 def upload_to_youtube(youtube, file_path, metadata):
-    """YouTube Data API ke through video upload karega"""
-    print("[*] Uploading to YouTube...")
-    
+    """Upload the video. Returns the new video id."""
+    print(f"[*] Uploading to YouTube as {PRIVACY}...")
     body = {
         "snippet": {
             "title": metadata["title"],
             "description": metadata["description"],
             "tags": metadata["tags"],
-            "categoryId": "24"  # 24 = entertainerment
+            "categoryId": CATEGORY_ID,
         },
-        "status": {
-            "privacyStatus": "public",
-           # "selfDeclaredMadeForKids": False
-        }
+        "status": {"privacyStatus": PRIVACY},
     }
-
     media = MediaFileUpload(file_path, chunksize=-1, resumable=True)
-
-    request = youtube.videos().insert(
-        part="snippet,status",
-        body=body,
-        media_body=media
-    )
+    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
 
     response = None
     while response is None:
@@ -94,40 +156,55 @@ def upload_to_youtube(youtube, file_path, metadata):
         if status:
             print(f"[~] Upload progress: {int(status.progress() * 100)}%")
 
-    print(f"[+] Upload Successful! Video ID: {response.get('id')}")
+    video_id = response["id"]
+    print(f"[+] Upload successful: https://youtu.be/{video_id}")
 
-def cleanup(file_path):
-    """Temporary file ko permanently delete kar dega (Stealth Wipe)"""
-    if os.path.exists(file_path):
-        os.remove(file_path)
-        print("[*] Local cache wiped successfully.")
+    thumb = metadata.get("thumbnail_path")
+    if thumb and os.path.exists(thumb):
+        try:
+            youtube.thumbnails().set(videoId=video_id, media_body=MediaFileUpload(thumb)).execute()
+            print("[+] Thumbnail set")
+        except Exception as e:  # e.g. channel not verified for custom thumbnails
+            print(f"[-] Warning: could not set thumbnail: {e}")
+    return video_id
+
+
+# ---------------------------------------------------------------- job
+
+def run_job(url, upload=True):
+    """Full pipeline for one link. Each job gets its own temp folder."""
+    os.makedirs(TEMP_DIR, exist_ok=True)
+    job_dir = tempfile.mkdtemp(prefix="job_", dir=TEMP_DIR)
+    keep = not upload
+    try:
+        # Log in first so a bad login fails fast, before spending data on the download.
+        youtube = get_authenticated_service() if upload else None
+        video_path, metadata = download_video(url, job_dir)
+        if not upload:
+            print(f"[*] --no-upload: files kept in {job_dir}")
+            return None
+        return upload_to_youtube(youtube, video_path, metadata)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            print("[*] Temp files removed")
+
 
 def main():
     parser = argparse.ArgumentParser(description="YB-Sync CLI Automator")
-    parser.add_argument("--url", required=True, help="YouTube Video URL to sync/upload")
+    parser.add_argument("--url", required=True, help="Video URL to download and upload")
+    parser.add_argument("--no-upload", action="store_true", help="Only download, keep the files")
     args = parser.parse_args()
 
-    if not os.path.exists("client_secret.json"):
-        print("[-] Error: 'client_secret.json' file missing! Google Console se credentials download karke yahan rakho.")
+    try:
+        run_job(args.url, upload=not args.no_upload)
+    except Exception as e:
+        print(f"[-] Error: {e}")
         sys.exit(1)
 
-    try:
-        # 1. Authenticate YouTube API
-        youtube = get_authenticated_service()
-
-        # 2. Download Media & Extract Metadata
-        video_file, metadata = download_video(args.url)
-
-        # 3. Upload to Target Channel
-        upload_to_youtube(youtube, video_file, metadata)
-
-    except Exception as e:
-        print(f"[-] An error occurred: {e}")
-
-    finally:
-        # 4. Cleanup Local Storage
-        if 'video_file' in locals():
-            cleanup(video_file)
 
 if __name__ == "__main__":
     main()

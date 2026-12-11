@@ -1,0 +1,7 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Termux runs this file when you Share a link to Termux.
+# It runs the job inside this Termux session, so the session (and Termux's
+# background service) stays alive until the upload is done.
+# Press Home / Back to return to YouTube - the job keeps running.
+YB_DIR="$HOME/yb-sync"
+exec bash "$YB_DIR/termux/yb-job.sh" "$1"
