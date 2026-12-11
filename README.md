@@ -103,6 +103,30 @@ The APK is built by `.github/workflows/build-apk.yml` on every change under `and
 
 ---
 
+## 🤖 Autopilot (daily, hands-free)
+
+Every day after `run_at` the phone searches your keywords for rising Shorts, skips anything already uploaded,
+uploads up to `per_day` videos and schedules them to go live at your `publish_at` times. One notification at the end.
+
+- Settings: `autopilot/config.ini` (copied from `config.example.ini`): keywords, per_day, run_at, publish_at, hashtags, title_suffix, description_footer.
+- Also for manual shares: duplicate guard ("already uploaded"), daily limit with "(3/6 today)" in the notification, hashtags/footer template, and an auto `#Shorts` tag. Upload history is kept in `history.csv`.
+- Test the picks (nothing is uploaded): `venv/bin/python autopilot/hunt.py --dry-run`. Run immediately: `bash autopilot/run.sh --now`.
+- yt-dlp updates itself before every daily run. Logs: `logs/autopilot-*.log`.
+
+**Phone, one time.** Switch `~/yb-sync` to a git copy (keeps your login), then set up:
+```bash
+pkg install -y git && cd ~ && git clone https://github.com/vipinsinghbagri/ytb-atmn.git yb-sync-new && mv yb-sync/client_secret.json yb-sync/token.json yb-sync/venv yb-sync-new/ && { mv yb-sync/logs yb-sync-new/ 2>/dev/null; true; } && mv yb-sync yb-sync-old && mv yb-sync-new yb-sync && cp yb-sync/termux/termux-url-opener ~/bin/ && chmod +x ~/bin/termux-url-opener yb-sync/termux/*.sh yb-sync/autopilot/*.sh
+```
+```bash
+bash ~/yb-sync/autopilot/setup.sh
+```
+If it says so, close Termux (`exit`), reopen it, and run `setup.sh` again. Edit keywords: `nano ~/yb-sync/autopilot/config.ini`.
+Future updates: `cd ~/yb-sync && git pull`. Keep the phone charging on Wi-Fi with the VPN off; after a reboot, open Termux once.
+
+Note: YouTube's "reused content" policy means an auto re-upload channel is unlikely to be monetized.
+
+---
+
 ## 🚀 How It Behaves
 
 - Termux opens for a moment and shows the progress. Press **Back/Home** to return to YouTube; the job keeps running.
